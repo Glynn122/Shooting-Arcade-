@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Jungle Adventure Shooter</title>
+  <style>
+    body {
+      margin: 0;
+      background: #232830;
+      font-family: 'Segoe UI', Arial, sans-serif;
+    }
+    #game-container {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+    #game-canvas {
+      background: linear-gradient(to top, #5bc67b 0%, #c9f6ff 100%);
+      border: 2px solid #222;
+      border-radius: 12px;
+      box-shadow: 0 8px 32px #000a;
+      display: block;
+    }
+    #ui-overlay {
+      position: absolute;
+      top: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 900px;
+      max-width: 100vw;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+    #score, #lives, #highscore {
+      color: #fff;
+      font-size: 1.2em;
+      margin-right: 16px;
+      background: rgba(32,32,32,0.5);
+      padding: 8px 16px;
+      border-radius: 6px;
+      pointer-events: auto;
+    }
+    #start-btn {
+      font-size: 1.2em;
+      padding: 12px 28px;
+      background: #ffdd57;
+      border: none;
+      border-radius: 8px;
+      box-shadow: 1px 2px 6px #0005;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    #start-btn:hover {
+      background: #ffd200;
+    }
+    #touch-controls {
+      position: absolute;
+      bottom: 32px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 18px;
+      pointer-events: auto;
+      z-index: 100;
+    }
+    .ctrl-btn {
+      width: 56px;
+      height: 56px;
+      font-size: 2em;
+      border-radius: 50%;
+      border: none;
+      background: #fff8;
+      color: #222;
+      box-shadow: 0 4px 12px #0004;
+      cursor: pointer;
+      user-select: none;
+      outline: none;
+    }
+    @media (max-width: 950px) {
+      #game-canvas, #ui-overlay {
+        width: 100vw;
+        max-width: 100vw;
+      }
+    }
+    @media (max-width: 700px) {
+      #game-canvas {
+        height: 320px;
+        width: 100vw;
+        max-width: 100vw;
+      }
+      #ui-overlay {
+        width: 100vw !important;
+        max-width: 100vw !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="game-canvas" width="900" height="540"></canvas>
+    <div id="ui-overlay">
+      <div id="score">Score: 0</div>
+      <div id="lives">Lives: 3</div>
+      <div id="highscore">High Score: 0</div>
+      <button id="start-btn">Start Game</button>
+      <!-- Touch controls for mobile -->
+      <div id="touch-controls" style="display:none;">
+        <button id="left-btn" class="ctrl-btn">◀️</button>
+        <button id="right-btn" class="ctrl-btn">▶️</button>
+        <button id="jump-btn" class="ctrl-btn">⤒</button>
+        <button id="shoot-btn" class="ctrl-btn">🔫</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    // --- Game Constants ---
+    const canvas = document.getElementById('game-canvas');
+    const ctx = canvas.getContext('2d');
+    const GRAVITY = 0.7;
+    const JUMP_POWER = -15;
+    const PLAYER_SPEED = 6;
+    const BULLET_SPEED = 12;
+    const ENEMY_SPEED = 3;
+    const GROUND_Y = canvas.height - 90;
+    const PLAYER_WIDTH = 46, PLAYER_HEIGHT = 70;
+    const ENEMY_WIDTH = 48, ENEMY_HEIGHT = 64;
+    const POWERUP_SIZE = 38;
+
+    // --- Game State ---
+    let gameRunning = false, score = 0, highScore = 0, lives = 3;
+
+    // --- Player Object ---
+    let player = {
+      x: 60,
+      y: GROUND_Y - PLAYER_HEIGHT,
+      width: PLAYER_WIDTH,
+      height: PLAYER_HEIGHT,
+      vy: 0,
+      onGround: true,
+      facing: 1,
+      canShoot: true,
+      shootCooldown: 0,
+    };
+
+    // --- Controls State ---
+    let keys = { left: false, right: false, up: false, shoot: false };
+
+    // --- Bullets, Enemies, PowerUps ---
+    let bullets = [];
+    let enemies = [];
+    let powerups = [];
+
+    // --- Sound ---
+    function playBeep(freq=440, duration=0.08, vol=0.1) {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.value = freq;
+        o.connect(g);
+        g.connect(ctx.destination);
+        g.gain.value = vol;
+        o.start();
+        setTimeout(() => { o.stop(); ctx.close(); }, duration*1000);
+      } catch(e){}
+    }
+
+    // --- Utility Functions ---
+    function clamp(val, min, max) { return Math.max(min, Math.min(max, val)); }
+    function randInt(a, b) { return Math.floor(Math.random() * (b - a + 1)) + a; }
+
+    function resetGame() {
+      score = 0;
+      lives = 3;
+      player.x = 60;
+      player.y = GROUND_Y - PLAYER_HEIGHT;
+      player.vy = 0;
+      bullets = [];
+      enemies = [];
+      powerups = [];
+      spawnEnemy();
+      spawnPowerup();
+    }
+
+    function spawnEnemy() {
+      enemies.push({
+        x: canvas.width + randInt(0, 100),
+        y: GROUND_Y - ENEMY_HEIGHT,
+        width: ENEMY_WIDTH,
+        height: ENEMY_HEIGHT,
+        vx: -ENEMY_SPEED - Math.random() * 2,
+        alive: true,
+        hp: 2 + Math.floor(score / 50),
+      });
+    }
+    function spawnPowerup() {
+      powerups.push({
+        x: randInt(200, canvas.width - 100),
+        y: GROUND_Y - POWERUP_SIZE - randInt(0, 60),
+        width: POWERUP_SIZE,
+        height: POWERUP_SIZE,
+        type: "life",
+        taken: false,
+      });
+    }
+
+    function shootBullet() {
+      if (!player.canShoot) return;
+      bullets.push({
+        x: player.x + player.width / 2 + 8 * player.facing,
+        y: player.y + player.height / 2 - 10,
+        vx: BULLET_SPEED * player.facing,
+        width: 14,
+        height: 8,
+      });
+      player.canShoot = false;
+      player.shootCooldown = 12;
+      playBeep(600, 0.06, 0.06);
+    }
+
+    function updateGame() {
+      // --- Handle Player Movement ---
+      if (keys.left) player.x -= PLAYER_SPEED;
+      if (keys.right) player.x += PLAYER_SPEED;
+      player.x = clamp(player.x, 0, canvas.width - player.width);
+
+      // Apply gravity
+      player.vy += GRAVITY;
+      player.y += player.vy;
+      if (player.y > GROUND_Y - player.height) {
+        player.y = GROUND_Y - player.height;
+        player.vy = 0;
+        player.onGround = true;
+      } else player.onGround = false;
+
+      // Handle jump
+      if (keys.up && player.onGround) {
+        player.vy = JUMP_POWER;
+        player.onGround = false;
+        playBeep(880, 0.08, 0.04);
+      }
+
+      // Handle shooting
+      if (keys.shoot) shootBullet();
+      if (!player.canShoot) {
+        player.shootCooldown--;
+        if (player.shootCooldown <= 0) player.canShoot = true;
+      }
+
+      // --- Update Bullets ---
+      for (let b of bullets) {
+        b.x += b.vx;
+      }
+      bullets = bullets.filter(b => b.x > -30 && b.x < canvas.width + 30);
+
+      // --- Enemies ---
+      for (let en of enemies) {
+        en.x += en.vx;
+        if (en.x < -ENEMY_WIDTH) en.alive = false;
+      }
+      // Collision: Bullet and Enemy
+      for (let b of bullets) {
+        for (let en of enemies) {
+          if (en.alive && rectsCollide(b, en)) {
+            en.hp--;
+            b.x = -9999;
+            playBeep(120, 0.09, 0.08);
+            if (en.hp <= 0) {
+              en.alive = false;
+              score += 10;
+            }
+          }
+        }
+      }
+      // Enemy hits player
+      for (let en of enemies) {
+        if (en.alive && rectsCollide(player, en)) {
+          en.alive = false;
+          playerHit();
+        }
+      }
+      enemies = enemies.filter(en => en.alive);
+
+      // --- Powerups ---
+      for (let pu of powerups) {
+        if (!pu.taken && rectsCollide(player, pu)) {
+          pu.taken = true;
+          if (pu.type === "life") {
+            lives++;
+            playBeep(880, 0.1, 0.13);
+          }
+        }
+      }
+      powerups = powerups.filter(pu => !pu.taken);
+
+      // --- Spawn New Enemies/Powerups ---
+      if (enemies.length === 0) spawnEnemy();
+      if (powerups.length === 0 && Math.random() < 0.008) spawnPowerup();
+
+      // --- Lose Condition ---
+      if (lives <= 0) {
+        gameRunning = false;
+        if (score > highScore) {
+          highScore = score;
+          localStorage.setItem('jungleHighScore', highScore);
+        }
+      }
+    }
+
+    function playerHit() {
+      lives--;
+      player.x = 60;
+      player.y = GROUND_Y - PLAYER_HEIGHT;
+      player.vy = 0;
+      playBeep(110, 0.18, 0.13);
+    }
+
+    function rectsCollide(a, b) {
+      return a.x < b.x + b.width && a.x + a.width > b.x &&
+        a.y < b.y + b.height && a.y + a.height > b.y;
+    }
+
+    // --- Game Render ---
+    function drawGame() {
+      // Background
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Draw jungle ground/trees
+      drawJungleBackground();
+      // Player
+      drawPlayer(player.x, player.y, player.width, player.height, player.facing);
+
+      // Bullets
+      ctx.fillStyle = "#ff473a";
+      for (let b of bullets) {
+        ctx.fillRect(b.x, b.y, b.width, b.height);
+      }
+      // Enemies
+      for (let en of enemies) {
+        drawEnemy(en.x, en.y, en.width, en.height);
+      }
+      // Powerups
+      for (let pu of powerups) {
+        if (!pu.taken && pu.type === "life") {
+          drawLifeBox(pu.x, pu.y, pu.width, pu.height);
+        }
+      }
+      // Ground
+      ctx.fillStyle = "#2a5b22";
+      ctx.fillRect(0, GROUND_Y, canvas.width, 120);
+      // Score, lives, etc. are handled in HTML overlay
+    }
+
+    function drawJungleBackground() {
+      // Colorful parallax jungle (simple version)
+      for (let i=0; i<7; ++i) {
+        ctx.fillStyle = i%2 ? "#5bc67b" : "#2a664d";
+        ctx.beginPath();
+        let h = 180 + 30 * Math.sin(Date.now()/1200 + i);
+        ctx.ellipse(120 + i*120, GROUND_Y-70, 60, h, 0, 0, 2*Math.PI);
+        ctx.fill();
+      }
+      // Sun
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.beginPath();
+      ctx.arc(840, 60, 60, 0, 2 * Math.PI);
+      ctx.fillStyle = "#ffe066";
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawPlayer(x, y, w, h, facing) {
+      ctx.save();
+      if (facing < 0) {
+        ctx.translate(x+w/2, 0);
+        ctx.scale(-1, 1);
+        x = -w/2;
+      }
+      // Head
+      ctx.beginPath();
+      ctx.arc(x + w/2, y + 18, 17, 0, 2*Math.PI);
+      ctx.fillStyle = "#fbeedb";
+      ctx.fill();
+      // Body
+      ctx.fillStyle = "#4c89ff";
+      ctx.fillRect(x + w/2 - 10, y + 34, 20, 28);
+      // Legs
+      ctx.fillStyle = "#555";
+      ctx.fillRect(x + w/2 - 10, y + 62, 7, 18);
+      ctx.fillRect(x + w/2 + 3, y + 62, 7, 18);
+      // Arms (holding gun)
+      ctx.strokeStyle = "#fbeedb";
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(x + w/2, y + 42);
+      ctx.lineTo(x + w/2 + 26, y + 50);
+      ctx.stroke();
+      // Gun
+      ctx.strokeStyle = "#222";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(x + w/2 + 20, y + 48);
+      ctx.lineTo(x + w/2 + 38, y + 48);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawEnemy(x, y, w, h) {
+      // Transformer/Predator-like: robot with mask and eyes
+      ctx.save();
+      ctx.fillStyle = "#555";
+      ctx.fillRect(x+7, y+8, w-14, h-16); // body
+      ctx.fillStyle = "#888";
+      ctx.fillRect(x+14, y+6, w-28, 22); // head
+      ctx.fillStyle = "#222";
+      ctx.fillRect(x+14, y+21, w-28, 10); // mask
+      ctx.fillStyle = "#f44";
+      ctx.beginPath();
+      ctx.arc(x+22, y+16, 3, 0, 2*Math.PI);
+      ctx.arc(x+w-22, y+16, 3, 0, 2*Math.PI);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawLifeBox(x, y, w, h) {
+      ctx.save();
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = "#2f9e44";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x, y, w, h);
+      ctx.strokeStyle = "#2f9e44";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x + w/2, y + 6);
+      ctx.lineTo(x + w/2, y + h-6);
+      ctx.moveTo(x + 6, y + h/2);
+      ctx.lineTo(x + w-6, y + h/2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // --- Main Loop ---
+    function gameLoop() {
+      if (gameRunning) {
+        updateGame();
+        drawGame();
+      } else {
+        drawGame();
+        // Game over screen
+        ctx.fillStyle = "#222c";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.font = "bold 48px 'Segoe UI', Arial";
+        ctx.fillStyle = "#fff";
+        ctx.textAlign = "center";
+        ctx.fillText("GAME OVER", canvas.width / 2, 180);
+        ctx.font = "32px 'Segoe UI', Arial";
+        ctx.fillText(`Score: ${score}`, canvas.width / 2, 240);
+        ctx.fillText(`High Score: ${highScore}`, canvas.width / 2, 290);
+        ctx.font = "20px 'Segoe UI', Arial";
+        ctx.fillText("Press [Start Game] or [Enter] to retry", canvas.width / 2, 340);
+      }
+      requestAnimationFrame(gameLoop);
+    }
+
+    // --- Controls Setup ---
+    function setupControls() {
+      document.addEventListener('keydown', e => {
+        switch (e.code) {
+          case 'ArrowLeft': case 'KeyA': keys.left = true; player.facing = -1; break;
+          case 'ArrowRight': case 'KeyD': keys.right = true; player.facing = 1; break;
+          case 'ArrowUp': case 'KeyW': case 'Space': keys.up = true; break;
+          case 'KeyZ': case 'KeyJ': keys.shoot = true; break;
+          case 'Enter':
+            if (!gameRunning) startGame();
+            break;
+        }
+      });
+      document.addEventListener('keyup', e => {
+        switch (e.code) {
+          case 'ArrowLeft': case 'KeyA': keys.left = false; break;
+          case 'ArrowRight': case 'KeyD': keys.right = false; break;
+          case 'ArrowUp': case 'KeyW': case 'Space': keys.up = false; break;
+          case 'KeyZ': case 'KeyJ': keys.shoot = false; break;
+        }
+      });
+
+      // Touch controls
+      const leftBtn = document.getElementById('left-btn');
+      const rightBtn = document.getElementById('right-btn');
+      const jumpBtn = document.getElementById('jump-btn');
+      const shootBtn = document.getElementById('shoot-btn');
+      if (leftBtn) {
+        leftBtn.ontouchstart = e => { e.preventDefault(); keys.left = true; player.facing = -1; };
+        leftBtn.ontouchend = e => { e.preventDefault(); keys.left = false; };
+      }
+      if (rightBtn) {
+        rightBtn.ontouchstart = e => { e.preventDefault(); keys.right = true; player.facing = 1; };
+        rightBtn.ontouchend = e => { e.preventDefault(); keys.right = false; };
+      }
+      if (jumpBtn) {
+        jumpBtn.ontouchstart = e => { e.preventDefault(); keys.up = true; };
+        jumpBtn.ontouchend = e => { e.preventDefault(); keys.up = false; };
+      }
+      if (shootBtn) {
+        shootBtn.ontouchstart = e => { e.preventDefault(); keys.shoot = true; };
+        shootBtn.ontouchend = e => { e.preventDefault(); keys.shoot = false; };
+      }
+    }
+
+    // --- UI Overlay Logic ---
+    function updateUI() {
+      document.getElementById('score').textContent = `Score: ${score}`;
+      document.getElementById('lives').textContent = `Lives: ${lives}`;
+      document.getElementById('highscore').textContent = `High Score: ${highScore}`;
+    }
+    function showUI(show) {
+      document.getElementById('ui-overlay').style.display = show ? "flex" : "none";
+      // Show touch controls on mobile
+      document.getElementById('touch-controls').style.display =
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? "flex" : "none";
+    }
+
+    // --- Game Start/Restart ---
+    function startGame() {
+      resetGame();
+      gameRunning = true;
+      showUI(true);
+    }
+
+    // --- Main ---
+    function main() {
+      highScore = Number(localStorage.getItem('jungleHighScore') || 0);
+      setupControls();
+      showUI(true);
+      updateUI();
+      drawGame();
+      requestAnimationFrame(gameLoop);
+      setInterval(updateUI, 80);
+      document.getElementById('start-btn').onclick = () => {
+        if (!gameRunning) startGame();
+      };
+    }
+    window.onload = main;
+  </script>
+</body>
+</html>
